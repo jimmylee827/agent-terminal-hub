@@ -94,6 +94,12 @@ async function watch({ session, handle, owner, collected }) {
 }
 
 async function main() {
+  // An embedding client already delivers completions. Drain stdin without
+  // parsing the event, loading the hub, or competing for a watch/wake marker.
+  if (process.env.ATH_HANDOFF_OWNER === 'external') {
+    process.stdin.resume();
+    return;
+  }
   let input = '';
   process.stdin.setEncoding('utf8');
   for await (const chunk of process.stdin) input += chunk;

@@ -862,7 +862,7 @@ export async function typeSecret(name: string, raw: Buffer, from: string | undef
   if (!from || !/^[a-z][a-z0-9-]{0,31}$/.test(from)) {
     throw new AthError(
       'secret_from_required',
-      'A relayed secret must name the human channel it came from, e.g. --from telegram. ' +
+      'A relayed secret must name its human input channel, e.g. --from operator-console. ' +
         'This path is for a person answering through a relay; agents never type credentials.',
     );
   }

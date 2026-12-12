@@ -526,7 +526,7 @@ async function dispatch(name: string, args: Record<string, unknown>, signal: Abo
         //
         // `cwd` is the remote path and `local_cwd` the local one — which is
         // clear until the same username exists on both machines, and then both
-        // read `/Users/jimmylee827` and nothing distinguishes them. A reviewer
+        // read `/Users/operator` and nothing distinguishes them. A reviewer
         // hit exactly that: "I genuinely cannot distinguish them from the
         // output, and this is exactly the 'which host am I speaking as'
         // confusion the docs warn about — here created by the field values

@@ -176,8 +176,8 @@ and cmd is a command (`cmd /c "…"`), never the session shell.
 ### A password a person relays
 
 `ath send <name> --secret-stdin --from <channel>` is the one path that types a
-secret, and it exists for a person answering through a relay (a chat bot that
-deletes their message), never for an agent: it is CLI-only, absent from the MCP
+secret, and it exists for a person answering through an authorized relay,
+never for an agent: it is CLI-only, absent from the MCP
 tools, and `send --text` still refuses at the same prompts. The secret arrives
 on stdin and reaches tmux on stdin too (`load-buffer -`, then a paste from a
 buffer deleted at once), because an argv is visible to every user through `ps`.

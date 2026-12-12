@@ -3292,8 +3292,8 @@ $(grep -o 'Use 40 or more' "$RP/packages/mcp/src/tools.ts" | head -1 | grep -o 4
 # `~/.ath` is not on the remote host, and a read of a missing path returns EMPTY
 # rather than failing — silence that looks like a real answer. A reviewer
 # cross-checked a job's runtime by grepping ~/.ath/log/bulk.log INSIDE a remote
-# session, got nothing back, and said the abstraction "made speaking as jmaxi so
-# seamless that I forgot to ask" which machine they were addressing. One step
+# session, got nothing back, and forgot to check which machine they were
+# addressing because the remote session felt local. One step
 # further out, the same slip probed the wrong NETWORK: "all ports closed" for a
 # host with no firewall at all, caught only by a contradiction they happened to
 # notice.

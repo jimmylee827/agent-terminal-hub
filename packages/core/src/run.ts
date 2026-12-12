@@ -4033,8 +4033,8 @@ function credentialBlindSpot(command: string): string | undefined {
  * thing one step further out and probed the wrong NETWORK, getting "all ports
  * closed" for a host with no firewall at all; only a contradiction they
  * happened to notice stopped them reporting the exact opposite of the truth.
- * Their words: the abstraction "made speaking as jmaxi so seamless that I
- * forgot to ask" which machine they were addressing.
+ * The remote session felt local enough that the reviewer forgot to check
+ * which machine they were addressing.
  *
  * Silence is the failure mode here, so a warning is the whole fix. Matched on
  * the hub's own paths only — a narrow, high-precision test, because the
@@ -4882,7 +4882,7 @@ export const EMPTY_TAIL_ADVICE =
  *     HOSTCLOCK_ELAPSED=118s LINES=  214736 ERRLINES=      33
  *     %
  *
- *     jimmylee827@host audit-run %
+ *     operator@host audit-run %
  *
  * The padding is what makes it safe to drop: a command that genuinely prints
  * "%" does not follow it with a screen's worth of spaces.

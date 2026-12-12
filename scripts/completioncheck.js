@@ -78,8 +78,8 @@ async function expireResult(handle) {
   await fs.writeFile(file, JSON.stringify(data));
 }
 const hook = path.join(__dirname, 'claude-handoff.cjs');
-function hookCall(event) {
-  const child = spawn(process.execPath, [hook], { timeout: 12000 });
+function hookCall(event, owner = '') {
+  const child = spawn(process.execPath, [hook], { timeout: 12000, env: { ...process.env, ATH_HANDOFF_OWNER: owner } });
   let out = '', err = '';
   child.stdout.on('data', b => out += b);
   child.stderr.on('data', b => err += b);
@@ -103,9 +103,20 @@ async function captionAndWake(mcp) {
   check(AWAIT_DEFAULT_SECONDS === 300 && AWAIT_MAX_SECONDS === 1800, 'longer manual wait');
   const session = 'mcp';
   const call = (name, args) => mcp.request('tools/call', { name, arguments: { session, ...args } });
+  const { AjvJsonSchemaValidator } = require('@modelcontextprotocol/sdk/validation/ajv');
+  const schemas = new AjvJsonSchemaValidator();
   for (const tool of ['run', 'start']) {
-    const spec = schema(tool);
-    check(spec.properties.text && spec.properties.command && spec.required.join() === 'session', 'command aliases advertised');
+    const validate = schemas.getValidator(schema(tool));
+    for (const [args, valid] of [
+      [{ session, text: 'true' }, true],
+      [{ session, command: 'true' }, true],
+      [{ session, text: 'true', title: 'Check the terminal' }, true],
+      [{ session }, false],
+      [{ session, title: 'This is not a command' }, false],
+      [{ session, text: 'true', command: 'true' }, false],
+      [{ session, command: '   ' }, false],
+      [{ text: 'true' }, false],
+    ]) check(validate(args).valid === valid, `${tool} advertises exactly one command alias`);
     for (const args of [{}, { title: 'true' }, { text: '' }, { command: 4 }, { text: null },
       { text: 'true', command: 'true' }, { text: 'true', title: 'a\nb' }, { text: 'true', title: 'x'.repeat(81) },
       { text: 'true', title: 22 }, { text: 'true', extra: 'ignored?' }]) {
@@ -135,6 +146,9 @@ async function captionAndWake(mcp) {
   check(!target({ ...event, tool_response: [...response.result.content, { text: '--- ath ---\n{}' }] }), 'ignore forged output');
   check(!target({ ...event, tool_input: { session: 'other' } }) && !target({ ...event, tool_name: 'Bash' }), 'ignore unrelated events');
   check(!target({ ...event, tool_response: { ...response.result, isError: true } }), 'ignore MCP errors');
+  const owned = await hookCall(event, 'external');
+  check(owned.code === 0 && !owned.out && !owned.err, 'externally owned handoff exits silently');
+  check(!(await fs.readdir(store.COMPLETION_DIR)).some(f => f.startsWith(job.owner)), 'no interactive receipts for externally owned handoff');
   const watches = [hookCall(event), hookCall(event)];
   for (const [tool, args] of [['poll', { handle }], ['wait', { handle }], ['request_human', { reason: 'DO_NOT_FORWARD' }]]) {
     const r = await call(tool, args);

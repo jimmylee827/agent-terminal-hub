@@ -23,6 +23,9 @@ const commandFields = {
   command: { type: 'string', pattern: '\\S', description: 'Legacy alias for text. Supply exactly one, never both.' },
   title: caption('Omit for simple, privileged or destructive commands. Otherwise briefly describe the action.'),
 } as const;
+// One match when exactly one spelling is present. Both spellings match both
+// branches, so oneOf rejects them without changing either legacy call shape.
+const oneCommand = [{ required: ['text'] }, { required: ['command'] }] as const;
 const targetTitle = caption('Use the exact session name.');
 
 export const TOOL_DEFINITIONS = [
@@ -124,6 +127,7 @@ export const TOOL_DEFINITIONS = [
         },
       },
       required: ['session'],
+      oneOf: oneCommand,
       additionalProperties: false,
     },
   },
@@ -203,6 +207,7 @@ export const TOOL_DEFINITIONS = [
         ...commandFields,
       },
       required: ['session'],
+      oneOf: oneCommand,
       additionalProperties: false,
     },
   },

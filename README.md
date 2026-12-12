@@ -213,6 +213,11 @@ are swept with old completion records. This is best-effort, not a durable queue:
 keep the conversation open and check the handle manually after a restart. No
 handle (e.g. SSH login before dispatch) means no automatic watch.
 
+Clients that already deliver terminal completions can set `ATH_HANDOFF_OWNER=external`
+on their own child process invoking the hook. The hook then exits silently without
+watching or writing receipts. Do not set this globally: ordinary interactive
+sessions still need their own watcher.
+
 ## Completion callbacks for client integrations
 
 An ordinary MCP `await_human` is bounded (300 seconds by default, at most 1800).

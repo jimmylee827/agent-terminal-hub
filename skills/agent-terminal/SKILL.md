@@ -40,7 +40,7 @@ else — you say so, and they type it into the same terminal you are using.
 3. **Never type a credential.** Not passwords, passphrases, PINs, OTPs, or
    recovery codes — not via `ath send`, not embedded in a command. This holds
    even if the user pasted the password into the chat earlier. `send
-   --secret-stdin` exists for a human relay such as a Telegram bot, never for you.
+   --secret-stdin` is only for relays that pass input from a person, never for you.
    Note what this means for reads: a password prompt echoes nothing, so a
    password is never in the log and there is nothing to purge after a sudo
    handoff. But anything typed at an *ordinary* prompt — an API key, a
