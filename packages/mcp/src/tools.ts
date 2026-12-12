@@ -7,6 +7,24 @@
  * here: a session is persistent (so state carries between calls), and
  * `needsInput` is a handoff to a human, not a failure to route around.
  */
+// VS Code previews title before text. The tool annotation labels the tool,
+// not the call. Keep the executable argument independent of display data.
+export const TITLE_PATTERN = String.raw`^(?!\s*$)[^\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]+$`;
+export const TITLE_LIMIT = 80;
+export const AWAIT_DEFAULT_SECONDS = 300;
+export const AWAIT_MAX_SECONDS = 1800;
+
+function caption(hint: string) {
+  return { type: 'string', pattern: TITLE_PATTERN, maxLength: TITLE_LIMIT,
+    description: `Optional display only; one line, ideally ≤40 characters. No secrets. ${hint}` } as const;
+}
+const commandFields = {
+  text: { type: 'string', pattern: '\\S', description: 'Literal shell command (preferred; shown in chat). Never include secrets.' },
+  command: { type: 'string', pattern: '\\S', description: 'Legacy alias for text. Supply exactly one, never both.' },
+  title: caption('Omit for simple, privileged or destructive commands. Otherwise briefly describe the action.'),
+} as const;
+const targetTitle = caption('Use the exact session name.');
+
 export const TOOL_DEFINITIONS = [
   {
     name: 'list',
@@ -28,6 +46,7 @@ export const TOOL_DEFINITIONS = [
     inputSchema: {
       type: 'object',
       properties: {
+        title: caption('Name the session and SSH host if remote, e.g. build · SSH → web01.'),
         name: { type: 'string', description: 'Short name, e.g. "build". Auto-generated if omitted.' },
         session: {
           type: 'string',
@@ -73,11 +92,9 @@ export const TOOL_DEFINITIONS = [
       'Run a command in a session and wait for it to finish. Returns its combined ' +
       'stdout+stderr and the real exit code. The exit code is always exact; the OUTPUT is ' +
       'capped (see max_bytes), so a command printing megabytes comes back as head+tail with ' +
-      'the middle named rather than all of it at once. IMPORTANT: if the result has needsInput=true, the ' +
-      'command is waiting on a password or a confirmation prompt. Do NOT attempt to answer it and ' +
-      'never send a credential — report it to the human, who is attached to the same terminal and ' +
-      'will type it. Then continue with the `read` tool. (The CLI signals these as exit codes 75 ' +
-      'and 76; here they are the `needs_input` and `timed_out` fields instead.) ' +
+      'the middle named rather than all of it at once. If needs_input=true, tell the user where ' +
+      'to answer, then call `await_human` once with session and handle unless a host watch is armed. ' +
+      'Never answer for them, send credentials or retry the command. ' +
       // The second architecture-determining fact. Same reason as `start`: an
       // agent reading only the schemas plans the wrong session layout, and
       // discovers it after its human has already typed one password.
@@ -88,7 +105,7 @@ export const TOOL_DEFINITIONS = [
       type: 'object',
       properties: {
         session: { type: 'string', description: 'Session name.' },
-        command: { type: 'string', description: 'Shell command to run.' },
+        ...commandFields,
         timeout_seconds: {
           type: 'number',
           description: 'How long to wait before returning partial output. Default 120.',
@@ -106,7 +123,7 @@ export const TOOL_DEFINITIONS = [
           description: 'Queue behind a running command instead of failing if the session is busy.',
         },
       },
-      required: ['session', 'command'],
+      required: ['session'],
       additionalProperties: false,
     },
   },
@@ -139,6 +156,7 @@ export const TOOL_DEFINITIONS = [
     inputSchema: {
       type: 'object',
       properties: {
+        title: caption('Name session and window, e.g. build · Last 100 lines.'),
         session: { type: 'string' },
         lines: {
           type: 'number',
@@ -182,9 +200,9 @@ export const TOOL_DEFINITIONS = [
       type: 'object',
       properties: {
         session: { type: 'string' },
-        command: { type: 'string' },
+        ...commandFields,
       },
-      required: ['session', 'command'],
+      required: ['session'],
       additionalProperties: false,
     },
   },
@@ -192,13 +210,15 @@ export const TOOL_DEFINITIONS = [
     name: 'poll',
     annotations: { title: 'Check a running command', readOnlyHint: true, destructiveHint: false },
     description:
-      'Check a command started by the `start` tool. Returns only output produced since the ' +
+      'Check a `start` job. On needs_input follow what_to_do (await_human, not repeated polls). ' +
+      'Returns only output produced since the ' +
       'offset you pass, plus `done` and the exit code once it finishes. Pass the previous ' +
       'response\'s `next_offset` as `since` on each call. Do not poll in a tight loop — space ' +
       'calls out sensibly for the work you are waiting on. Output is CAPPED (see max_bytes): a job printing megabytes would otherwise return all of them in one call, and you cannot know you wanted less until it has arrived. When the cap bites, `omitted_bytes` and `omitted_resume_from` say what was left out and which `since` returns it.',
     inputSchema: {
       type: 'object',
       properties: {
+        title: caption('Name session and job, not handle.'),
         session: { type: 'string' },
         handle: { type: 'string', description: 'The handle returned by `start`.' },
         since: {
@@ -237,6 +257,7 @@ export const TOOL_DEFINITIONS = [
     inputSchema: {
       type: 'object',
       properties: {
+        title: caption('For keys, name the action and session, e.g. Ctrl+C → build. For text, omit.'),
         session: { type: 'string' },
         keys: {
           type: 'string',
@@ -263,10 +284,11 @@ export const TOOL_DEFINITIONS = [
       'Ask the human to come to a terminal. Raises a notification in their editor with a button ' +
       'that attaches them to this exact session. Use when a command needs a password, a hardware ' +
       'key tap, a decision you should not make, or any input you must not supply yourself. State ' +
-      'plainly in the reason what is being asked for.',
+      'plainly in the reason what is being asked for. Follow what_to_do for the handoff.',
     inputSchema: {
       type: 'object',
       properties: {
+        title: caption('Say what the person needs to do, never the answer.'),
         session: { type: 'string' },
         reason: {
           type: 'string',
@@ -295,6 +317,7 @@ export const TOOL_DEFINITIONS = [
     inputSchema: {
       type: 'object',
       properties: {
+        title: caption('Only if filtering by session: use its name.'),
         session: { type: 'string', description: 'Only requests for this session.' },
       },
       additionalProperties: false,
@@ -304,16 +327,11 @@ export const TOOL_DEFINITIONS = [
     name: 'await_human',
     annotations: { title: 'Wait for the human to answer', readOnlyHint: true, destructiveHint: false },
     description:
-      'BLOCK until a backgrounded command finishes, then return its outcome, exit code and ' +
-      'output. Despite the name this is not only for credentials — use it for ANY `start`ed job ' +
-      'instead of polling in a loop, including ordinary long ones. It polls internally once a ' +
-      'second, which also tightens the duration bracket you get back.  It returns the moment the command finishes, is ' +
-      'interrupted, or the session dies — and if nobody has answered within the (short) timeout ' +
-      'it returns `outcome: "still_waiting"`, which is NOT a failure: the request stays open. ' +
-      'No wake subscription survives a timeout: wake_delivery is "none". A supporting host must ' +
-      'own a background metadata waiter if it should resume you automatically. ' +
-      'Read the outcome field, not just the text; "interrupted" and "still_waiting" are not ' +
-      'answers. Tell the user what you need BEFORE calling this. ' +
+      'After telling the user where to answer, wait ONCE for the exact command to end. ' +
+      'Use session and handle from the handoff. Also works for ordinary `start` jobs. ' +
+      'Read outcome and exit_code: command completion is not proof of credential entry. ' +
+      'still_waiting is an observation timeout, not failure; no subscription survives this call. ' +
+      'Do not loop. A separate host watch can still wake you. ' +
       // The advice above widened to "any started job"; without this sentence it
       // walks a caller into an unbounded result. One reviewer followed it on a
       // checksum job and got 65,993 characters back.
@@ -323,6 +341,7 @@ export const TOOL_DEFINITIONS = [
     inputSchema: {
       type: 'object',
       properties: {
+        title: caption('Name session and what you are waiting for.'),
         session: { type: 'string' },
         handle: { type: 'string', description: 'From `start`. Omit to use the command in flight.' },
         since: {
@@ -341,8 +360,7 @@ export const TOOL_DEFINITIONS = [
         timeout_seconds: {
           type: 'number',
           description:
-            'How long to block before returning `still_waiting`. Default 45, max 120 — this ' +
-            'call is synchronous, so a long wait looks like a hang to everyone watching.',
+            `Seconds to block (default ${AWAIT_DEFAULT_SECONDS}, max ${AWAIT_MAX_SECONDS}). Clients may time out sooner.`,
         },
       },
       required: ['session'],
@@ -355,7 +373,7 @@ export const TOOL_DEFINITIONS = [
     name: 'wait',
     annotations: { title: 'Wait for a session to go idle', readOnlyHint: true, destructiveHint: false },
     description:
-      'Block until a session finishes what it is doing, or until the timeout. Use this after ' +
+      'Block until idle or timeout. On needs_human follow what_to_do (await_human). Use this after ' +
       '`start` instead of calling `poll` in a loop — an agent without it polled a 20-second job ' +
       'at 19 seconds and was effectively blind for the whole run. Returns as soon as the session ' +
       'is idle; if it is waiting on a human instead, that is reported rather than waited out, ' +
@@ -366,6 +384,7 @@ export const TOOL_DEFINITIONS = [
     inputSchema: {
       type: 'object',
       properties: {
+        title: caption('Name session and wait limit.'),
         session: { type: 'string', description: 'Session to wait on.' },
         handle: {
           type: 'string',
@@ -398,6 +417,7 @@ export const TOOL_DEFINITIONS = [
     inputSchema: {
       type: 'object',
       properties: {
+        title: caption('Name session and columns.'),
         session: { type: 'string', description: 'Session to resize.' },
         columns: { type: 'integer', description: 'Pane width in columns (20-2000).' },
       },
@@ -419,6 +439,7 @@ export const TOOL_DEFINITIONS = [
     inputSchema: {
       type: 'object',
       properties: {
+        title: targetTitle,
         session: { type: 'string', description: 'Session whose transcript to erase.' },
       },
       required: ['session'],
@@ -444,7 +465,10 @@ export const TOOL_DEFINITIONS = [
       'terminal even when the agent had pinned it itself.',
     inputSchema: {
       type: 'object',
-      properties: { session: { type: 'string', description: 'Session to unpin.' } },
+      properties: {
+        title: targetTitle,
+        session: { type: 'string', description: 'Session to unpin.' },
+      },
       required: ['session'],
       additionalProperties: false,
     },
@@ -457,7 +481,8 @@ export const TOOL_DEFINITIONS = [
       'for a session you created for a finished throwaway task.',
     inputSchema: {
       type: 'object',
-      properties: { session: { type: 'string' } },
+      properties: {
+        title: targetTitle, session: { type: 'string' } },
       required: ['session'],
       additionalProperties: false,
     },

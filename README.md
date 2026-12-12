@@ -166,14 +166,60 @@ up in practice.
 
 ---
 
+## MCP call captions
+
+In Claude Code for VS Code, `run` and `start` prefer `{"session":"build","text":"npm test"}`.
+The literal `text` is both the command and the default preview. Existing callers
+can still supply `command` **instead** (classic layouts may not preview it).
+If you enforce command policy in a hook, inspect **both spellings** before
+upgrading. A display-only `title` can briefly explain a long command. Never
+put secrets in either field. The client can show inputs before validation,
+truncate them, or ignore previews entirely; a title is not an audit record.
+
+All session tools accept `title` (one line, 80 characters maximum; aim for 40).
+For `new`, mention the SSH target; for `send`, `keys` benefit from a caption
+while literal `text` already previews. For reads, waits, resizing and human
+requests, name the session and action. `kill`, `unpin`, `purge` and filtered
+`requests` accept only the exact session name as a title. Leave `list`,
+`doctor` and unfiltered `requests` uncaptioned.
+
+## Automatic handoff watch (Claude Code, opt-in)
+
+After building, merge this entry into `hooks.PostToolUse` in your Claude Code
+user settings. Use absolute paths to Node and your trusted checkout. Keep
+that checkout available. Reload Claude Code and check `/hooks`. Remove the
+entry to disable it. The regular installer does not change your hooks.
+
+```json
+{
+  "matcher": "^mcp__agent_terminal__(run|poll|wait|request_human|await_human)$",
+  "hooks": [{
+    "type": "command", "command": "/absolute/path/to/node",
+    "args": ["/absolute/path/to/agent-terminal-hub/scripts/claude-handoff.cjs"],
+    "asyncRewake": true, "timeout": 1830
+  }]
+}
+```
+
+When a tool reports a `handoff`, the hook watches that session and command
+handle for up to 30 minutes, even if the agent forgets `await_human`. This
+includes background jobs once a tool observes the prompt, not `start` alone.
+The hook never types, retries or extends the underlying program's own deadline.
+An idle conversation can wake (and use model tokens) on a terminal outcome or
+an inconclusive watch deadline. The reminder carries status, not command output.
+A foreground `poll` or `await_human` that collects the outcome can suppress a
+redundant reminder. Hashed watch and delivery markers in the completion directory
+are swept with old completion records. This is best-effort, not a durable queue:
+keep the conversation open and check the handle manually after a restart. No
+handle (e.g. SSH login before dispatch) means no automatic watch.
+
 ## Completion callbacks for client integrations
 
-An ordinary MCP `await_human` is bounded (45 seconds by default, at most 120).
-After a timeout it returns `wake_delivery: "none"`: no subscription survives the
-call. A timeout does **not** prove somebody still owes a password. Automatic
-continuation needs a supporting host to retain the command's owner and run a
-background waiter; MCP notifications must not be assumed to wake every client.
-Regular CLI, MCP and VS Code workflows do not opt into a new subscription.
+An ordinary MCP `await_human` is bounded (300 seconds by default, at most 1800).
+A client may disconnect sooner. `wake_delivery: "none"` refers to the call
+itself, not a separately installed hook. A timeout does **not** prove somebody
+still owes a password. Without a supporting host, no subscription survives the
+call. MCP notifications alone may not wake an idle client.
 
 Before launching a metadata observer, probe the executable:
 

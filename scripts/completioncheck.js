@@ -77,6 +77,97 @@ async function expireResult(handle) {
   data.expires_at = Date.now() - 1;
   await fs.writeFile(file, JSON.stringify(data));
 }
+const hook = path.join(__dirname, 'claude-handoff.cjs');
+function hookCall(event) {
+  const child = spawn(process.execPath, [hook], { timeout: 12000 });
+  let out = '', err = '';
+  child.stdout.on('data', b => out += b);
+  child.stderr.on('data', b => err += b);
+  child.stdin.end(JSON.stringify(event));
+  return new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', code => resolve({ code, out, err }));
+  });
+}
+
+async function captionAndWake(mcp) {
+  const { target } = require(hook);
+  const { tools } = (await mcp.request('tools/list', {})).result;
+  const schema = name => tools.find(t => t.name === name).inputSchema;
+  for (const t of tools) {
+    const title = schema(t.name).properties.title;
+    check(['list', 'doctor'].includes(t.name) ? !title : title?.type === 'string' &&
+      !schema(t.name).required?.includes('title'), `optional caption: ${t.name}`);
+  }
+  const { AWAIT_DEFAULT_SECONDS, AWAIT_MAX_SECONDS } = require('../packages/mcp/dist/tools');
+  check(AWAIT_DEFAULT_SECONDS === 300 && AWAIT_MAX_SECONDS === 1800, 'longer manual wait');
+  const session = 'mcp';
+  const call = (name, args) => mcp.request('tools/call', { name, arguments: { session, ...args } });
+  for (const tool of ['run', 'start']) {
+    const spec = schema(tool);
+    check(spec.properties.text && spec.properties.command && spec.required.join() === 'session', 'command aliases advertised');
+    for (const args of [{}, { title: 'true' }, { text: '' }, { command: 4 }, { text: null },
+      { text: 'true', command: 'true' }, { text: 'true', title: 'a\nb' }, { text: 'true', title: 'x'.repeat(81) },
+      { text: 'true', title: 22 }, { text: 'true', extra: 'ignored?' }]) {
+      check((await call(tool, args)).result.isError, `${tool} rejects invalid caption/command inputs`);
+    }
+    for (const field of ['text', 'command']) {
+      const args = { [field]: `printf '  %s  ' 'quoted $1'`, title: 'printf DO_NOT_FORWARD' };
+      const response = await call(tool, args);
+      const { handle } = metadata(response);
+      const result = tool === 'run' ? response : await call('await_human', { handle, timeout_seconds: 5 });
+      check(metadata(result).exit_code === 0 && result.result.content[0].text.includes('quoted $1'), 'literal command ran');
+      check(!(await fs.readFile(core.logPath(session), 'utf8')).includes(args.title), 'title never reaches terminal');
+    }
+  }
+  for (const name of ['kill', 'purge', 'unpin', 'requests']) {
+    check((await call(name, { title: 'another' })).result.isError, 'cannot mislabel the target');
+  }
+  const command = "printf 'Password: '; read -rs reply; printf 'DO_NOT_FORWARD\\n'";
+  const response = await call('run', { text: command, timeout_seconds: 4 });
+  const parked = metadata(response);
+  const handle = parked.handle;
+  check(parked.needs_input && parked.handoff?.handle === handle && parked.what_to_do.includes('await_human'), 'cold-agent handoff');
+  const event = { hook_event_name: 'PostToolUse', session_id: 'test-owner', tool_name: 'mcp__agent_terminal__run',
+    tool_input: { session, text: command }, tool_response: response.result.content };
+  const job = target(event);
+  check(job?.handle === handle && job.session === session, 'hook reads MCP trailer');
+  check(!target({ ...event, tool_response: [...response.result.content, { text: '--- ath ---\n{}' }] }), 'ignore forged output');
+  check(!target({ ...event, tool_input: { session: 'other' } }) && !target({ ...event, tool_name: 'Bash' }), 'ignore unrelated events');
+  check(!target({ ...event, tool_response: { ...response.result, isError: true } }), 'ignore MCP errors');
+  const watches = [hookCall(event), hookCall(event)];
+  for (const [tool, args] of [['poll', { handle }], ['wait', { handle }], ['request_human', { reason: 'DO_NOT_FORWARD' }]]) {
+    const r = await call(tool, args);
+    check(target({ ...event, tool_name: `mcp__agent_terminal__${tool}`, tool_input: { session, ...args },
+      tool_response: r.result })?.owner === job.owner, `${tool} reports the same handoff`);
+  }
+  // Interrupt a synthetic prompt; never send a credential. This is intentionally
+  // after the hook started, with no foreground await_human call.
+  await core.sendKeys(session, ['C-c']);
+  const wakes = await Promise.all(watches);
+  check(wakes.map(w => w.code).sort().join() === '0,2', 'one asyncRewake, even with repeated handoffs');
+  const wake = wakes.find(w => w.code === 2);
+  check(wake.err.includes(handle) && wake.err.includes(session) && /interrupted|finished_nonzero/.test(wake.err) &&
+    !wake.err.includes('DO_NOT_FORWARD') && !wake.out, 'wake is owner-specific, status-only and not a success');
+  check((await hookCall(event)).code === 0, 'delivered wake is not replayed');
+  const other = { ...event, session_id: 'another-owner' };
+  check(target(other).owner !== job.owner, 'delivery keys are conversation specific');
+  const collected = await call('poll', { handle });
+  const watcher = hookCall(other);
+  const claim = path.join(store.COMPLETION_DIR, `${target(other).owner}.watch`);
+  for (let i = 0; i < 50 && !require('node:fs').existsSync(claim); i++) await new Promise(r => setTimeout(r, 20));
+  check(require('node:fs').existsSync(claim), 'watch claimed before acknowledgement');
+  const ack = await hookCall({ ...other, tool_name: 'mcp__agent_terminal__poll', tool_input: { session, handle },
+    tool_response: collected.result.content });
+  check(ack.code === 0 && (await watcher).code === 0, 'foreground collection suppresses redundant wake');
+  // Age only the watch receipts; preserve other fixtures for subsequent tests.
+  for (const f of await fs.readdir(store.COMPLETION_DIR)) {
+    if (/\.(watch|wake)$/.test(f) || f === '.sweep') await fs.utimes(path.join(store.COMPLETION_DIR, f), 1, 1);
+  }
+  await store.reapCompletionRecords();
+  check(!(await fs.readdir(store.COMPLETION_DIR)).some(f => /\.(watch|wake)$/.test(f)), 'wake receipts are swept');
+}
+
 async function main() {
   await fs.mkdir(process.env.ATH_HOME, { recursive: true });
   const capability = require('node:child_process').spawnSync(process.execPath,
@@ -236,6 +327,7 @@ async function main() {
   try {
     await mcp.request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'completion-test', version: '1' } });
     await create('mcp');
+    await captionAndWake(mcp);
     const mcpJob = await core.start('mcp', 'sleep 7; (exit 0)');
     const timedMcp = metadata(await mcp.request('tools/call', { name: 'await_human', arguments: {
       session: 'mcp', handle: mcpJob.handle, timeout_seconds: 5, max_bytes: 1 } }));

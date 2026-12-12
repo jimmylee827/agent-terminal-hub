@@ -4854,10 +4854,9 @@ export function inheritedContextNote(
  * prompt and had to point it out). `await_human` returns when they have.
  */
 export const PARKED_ADVICE =
-  'Do not answer it and do not send any credential. A request HAS ALREADY BEEN FILED — ' +
-  'do not create another. Tell the user which session is waiting and what for, then call ' +
-  '`await_human` with this handle: it returns when they have answered. request_human only ' +
-  'adds an editor notification.';
+  'Tell the user which terminal needs input and why. Never send credentials, retry, or file a duplicate. ' +
+  'Unless a host watch is already armed, call `await_human` ONCE now with the session and handle ' +
+  'in handoff. Do not poll in a loop. Check the command outcome before continuing.';
 
 export const REPAINT_ADVICE =
   'The screen was resized while this ran — a person attaching, or a `width` call — and ' +

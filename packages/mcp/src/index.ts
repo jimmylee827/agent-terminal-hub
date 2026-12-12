@@ -31,6 +31,7 @@ import {
   notePrompts,
   reapResolvedRequests,
   poll,
+  readMeta,
   readSince,
   readTail,
   EMPTY_TAIL_ADVICE,
@@ -65,7 +66,7 @@ import {
   parseOsOption,
 } from '@ath/core';
 
-import { TOOL_DEFINITIONS } from './tools';
+import { AWAIT_DEFAULT_SECONDS, AWAIT_MAX_SECONDS, TITLE_LIMIT, TITLE_PATTERN, TOOL_DEFINITIONS } from './tools';
 
 /**
  * Said once per server lifetime. See its use in `new`: the staleness block
@@ -253,9 +254,40 @@ function rejectUnknownArgs(name: string, args: Record<string, unknown>): string 
   );
 }
 
-async function dispatch(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+// Only a live, framed command can be watched. In particular SSH may ask
+// for input before dispatch, and latestHandle may be an earlier command.
+function handoff(session: string, handle?: string) {
+  if (!handle) return { what_to_do: 'Tell the user where to answer. No command handle: check the terminal when they return. Never send credentials.' };
+  return { handle, handoff: { session, handle }, what_to_do: PARKED_ADVICE };
+}
+
+async function activeHandle(session: string, candidate?: string): Promise<string | undefined> {
+  const handle = candidate ?? await readMeta(session, 'active_handle').catch(() => undefined);
+  if (!handle) return undefined;
+  const status = await waitCompletion(session, handle, 0);
+  return status.outcome === 'timeout' ? handle : undefined;
+}
+
+async function dispatch(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
   const bad = rejectUnknownArgs(name, args);
   if (bad) return text(bad, true);
+  const { title } = args;
+  if (title !== undefined) {
+    if (typeof title !== 'string' || [...title].length > TITLE_LIMIT || !new RegExp(TITLE_PATTERN).test(title)) {
+      return text(`Use a nonblank, single-line title of at most ${TITLE_LIMIT} characters. Nothing was run.`, true);
+    }
+    if (['purge', 'kill', 'unpin', 'requests'].includes(name) && title !== args.session) {
+      return text('Omit title or use the exact session name. Nothing was run.', true);
+    }
+  }
+  if (name === 'run' || name === 'start') {
+    const command = args.text ?? args.command;
+    if ((args.text === undefined) === (args.command === undefined) ||
+        typeof command !== 'string' || !command.trim() || command.includes('\0')) {
+      return text('Supply exactly one nonblank shell command: text (preferred) or command. Nothing was run.', true);
+    }
+    args = { ...args, command };
+  }
 
   switch (name) {
     case 'list': {
@@ -653,18 +685,15 @@ async function dispatch(name: string, args: Record<string, unknown>): Promise<To
         // A flag that contradicts its own explanation is a trap — an agent that
         // branched on it would have sent someone to answer a prompt that did
         // not exist. Only the PARKED case files anything.
-        const filed = result.needsInput === true;
-        payload.human_requested = filed;
-        payload.what_to_do = filed
-          ? `A request for a human has been filed: ${result.needsHuman} Tell the user what is ` +
-            `needed and stop. Do not retry it, and do not try to supply the credential yourself.`
-          : `${result.needsHuman} No request was filed, because there is nothing for anyone to ` +
-            `answer yet — do not send the user to look at an idle terminal.`;
+        payload.human_requested = result.needsInput === true;
+        if (!result.needsInput) payload.what_to_do =
+          `${result.needsHuman} No request was filed, because there is nothing for anyone to ` +
+          `answer yet — do not send the user to look at an idle terminal.`;
       }
 
       if (result.needsInput) {
         payload.needs_input = true;
-        payload.what_to_do = `This command is waiting for a human. ${PARKED_ADVICE}`;
+        Object.assign(payload, handoff(result.session, result.handle));
       }
       if (result.timedOut && !result.needsInput) {
         payload.timed_out = true;
@@ -880,6 +909,7 @@ async function dispatch(name: string, args: Record<string, unknown>): Promise<To
       );
       const payload: Record<string, unknown> = {
         session: result.session,
+        handle: args.handle,
         done: result.done,
         next_offset: result.nextOffset,
         state: result.state,
@@ -1055,9 +1085,9 @@ async function dispatch(name: string, args: Record<string, unknown>): Promise<To
       }
       if (result.warning) payload.warning = result.warning;
       if (result.done) payload.exit_code = result.exitCode;
-      if (result.needsInput) {
+      if (result.needsInput && !result.done) {
         payload.needs_input = true;
-        payload.what_to_do = `Waiting for a human. ${PARKED_ADVICE}`;
+        Object.assign(payload, handoff(result.session, args.handle as string));
       }
       // Output as its own block, same as `run` — it was folded into the JSON
       // here, so a long job's output came back escaped while the identical
@@ -1112,7 +1142,7 @@ async function dispatch(name: string, args: Record<string, unknown>): Promise<To
       // session's in-flight command is what the human is being asked about, so
       // carry its handle: that is what lets the outcome be collected, and what
       // lets the request clear itself once the command ends.
-      const handle = await latestHandle(session).catch(() => undefined);
+      const handle = await activeHandle(session);
       const parked = await get(session)
         .then((s) => s.state === 'needs-input')
         .catch(() => false);
@@ -1138,6 +1168,8 @@ async function dispatch(name: string, args: Record<string, unknown>): Promise<To
         const merged = await augmentRequestReason(existing.id, reason).catch(() => undefined);
         return json({
           requested: true,
+          session,
+          ...handoff(session, handle),
           id: existing.id,
           already_open: true,
           ...(merged && merged.reason !== existing.reason
@@ -1154,9 +1186,10 @@ async function dispatch(name: string, args: Record<string, unknown>): Promise<To
         requested: true,
         id: request.id,
         session,
+        ...handoff(session, handle),
         note:
           'The human has been notified in their editor with a button that attaches them to this ' +
-          'session. Tell them what you need in your reply as well, then wait for them.',
+          'session.',
       });
     }
 
@@ -1220,18 +1253,9 @@ async function dispatch(name: string, args: Record<string, unknown>): Promise<To
 
     case 'await_human': {
       const session = String(args.session ?? '');
-      // BOUNDED, and short by default.
-      //
-      // This blocked for up to five minutes. An MCP call is synchronous from
-      // the agent's side, so a five-minute block is indistinguishable from a
-      // hang — and it was read as one: the user had to interrupt with "the wait
-      // tool use is bugged and let you stucked". The CLI's `ath await` is meant
-      // to be BACKGROUNDED by a harness; there is no backgrounding here, so the
-      // same duration that is correct there is wrong here.
-      //
-      // A short wait that returns `still_waiting` keeps the agent responsive and
-      // lets it say something useful to the person it is waiting on.
-      const waitMs = Math.min(Math.max(Number(args.timeout_seconds ?? 45), 5), 120) * 1000;
+      const seconds = args.timeout_seconds ?? AWAIT_DEFAULT_SECONDS;
+      if (typeof seconds !== 'number' || !Number.isFinite(seconds)) return text('Invalid timeout_seconds.', true);
+      const waitMs = Math.min(Math.max(seconds, 5), AWAIT_MAX_SECONDS) * 1000;
       const deadline = Date.now() + waitMs;
       // Whether this wait ever saw a credential prompt. See its use below: it
       // decides whether the sudo-timestamp paragraph belongs in the answer.
@@ -1239,12 +1263,8 @@ async function dispatch(name: string, args: Record<string, unknown>): Promise<To
       let handle = args.handle === undefined ? undefined : String(args.handle);
       // Where the handle comes from when the caller did not pass one.
       //
-      // An agent noticed this returned a handle for a command it had launched
-      // with `run`, not `start`, and said it "appeared without explanation".
-      // Fair: a handle is documented as a `start` thing. Every framed command
-      // has one — `run` just does not surface it — so this recovers it from the
-      // open request, or failing that from the session log. Say which, because
-      // an unexplained identifier is one more thing to wonder about.
+      // Prefer a live dispatch to older resolved requests. The fallback
+      // remains useful when the human answered just before this call.
       let handleSource = 'you passed it';
       if (!handle) {
         // RESOLVED requests count, and are in fact the better evidence.
@@ -1258,13 +1278,14 @@ async function dispatch(name: string, args: Record<string, unknown>): Promise<To
         // been typed and moved on to other work.
         //
         // A request resolved seconds ago is exactly what this is looking for.
+        handle = await activeHandle(session);
         const mine = (await listAllRequests().catch(() => []))
           .filter((r) => r.session === session && r.handle)
           .sort((a, b) => (a.resolvedAt ?? a.createdAt) - (b.resolvedAt ?? b.createdAt));
-        handle = mine[mine.length - 1]?.handle;
-        handleSource = mine[mine.length - 1]?.resolvedAt
+        handleSource = handle ? 'the active command' : mine[mine.length - 1]?.resolvedAt
           ? 'a request for this session that has since been answered'
           : 'the open request for this session';
+        handle ??= mine[mine.length - 1]?.handle;
         if (!handle) {
           handle = await latestHandle(session).catch(() => undefined);
           handleSource = 'the last command framed in this session';
@@ -1296,6 +1317,7 @@ async function dispatch(name: string, args: Record<string, unknown>): Promise<To
       };
 
       for (;;) {
+        signal.throwIfAborted();
         const snapshot = await withDeadline(get(session));
         const alive = snapshot !== undefined;
         if (!alive && Date.now() < deadline) {
@@ -1446,13 +1468,14 @@ async function dispatch(name: string, args: Record<string, unknown>): Promise<To
         if (Date.now() >= deadline) {
           return json({
             outcome: 'still_waiting',
+            ...(parkedDuringWait ? { handoff: { session, handle } } : {}),
             session,
             handle,
             wake_delivery: 'none',
             note: completionTimeoutNote(),
           });
         }
-        await new Promise((r) => setTimeout(r, 1000));
+        await new Promise((r) => setTimeout(r, Math.min(1000, Math.max(0, deadline - Date.now()))));
       }
     }
 
@@ -1514,10 +1537,7 @@ async function dispatch(name: string, args: Record<string, unknown>): Promise<To
             session,
             outcome: 'needs_human',
             last_command: s.lastCommand,
-            what_to_do:
-              'This is parked at a prompt only a person can answer, so waiting will not clear ' +
-              'it. A request has already been filed. Tell the user which session is waiting and ' +
-              'what for, then stop — or use `await_human` to block until they answer.',
+            ...handoff(session, await activeHandle(session, handle)),
           });
         }
         // A dead pane runs nothing, whatever the markers say.
@@ -1959,10 +1979,10 @@ async function main(): Promise<void> {
     })),
   }));
 
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     const { name, arguments: args } = request.params;
     try {
-      return await dispatch(name, (args ?? {}) as Record<string, unknown>);
+      return await dispatch(name, (args ?? {}) as Record<string, unknown>, signal);
     } catch (err) {
       if (err instanceof AthError) {
         // Structured so the agent can react rather than just seeing a stack.

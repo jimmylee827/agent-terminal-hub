@@ -180,7 +180,8 @@ export async function reapCompletionRecords(now = Date.now()): Promise<void> {
   await fs.writeFile(sweep, String(now), { mode: 0o600 });
   const entries = await fs.readdir(COMPLETION_DIR).catch(() => [] as string[]);
   for (const name of entries) {
-    if (!/^[0-9a-f]{12}\.(json|result)(\.[0-9a-f]+\.tmp)?$/.test(name)) continue;
+    if (!/^[0-9a-f]{12}\.(json|result)(\.[0-9a-f]+\.tmp)?$/.test(name) &&
+        !/^[0-9a-f]{64}\.(watch|wake)$/.test(name)) continue;
     const file = path.join(COMPLETION_DIR, name);
     const st = await fs.stat(file).catch(() => undefined);
     if (st && now - st.mtimeMs > 2 * DISPATCH_TTL_MS) await fs.unlink(file).catch(() => undefined);

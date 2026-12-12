@@ -1555,9 +1555,9 @@ chk "and printing nothing is NOT flagged"   "yes" "$(printf '%s' "$CAPT" | grep 
 #    so `await_human` could hand back a handle for a command that never issued
 #    one — "handles exist that I have no other way to discover".
 chk "run schema declares max_bytes" "yes" \
-    "$(node -e 'const t=require("'"$RP"'/packages/mcp/dist/tools.js");const l=t.TOOLS||Object.values(t)[0];const r=l.find(x=>x.name==="run");process.stdout.write(r.inputSchema.properties.max_bytes?"yes":"no")' 2>/dev/null)"
+    "$(node -e 'const t=require("'"$RP"'/packages/mcp/dist/tools.js");const l=t.TOOL_DEFINITIONS;const r=l.find(x=>x.name==="run");process.stdout.write(r.inputSchema.properties.max_bytes?"yes":"no")' 2>/dev/null)"
 chk "run schema stops calling its output exact" "yes" \
-    "$(node -e 'const t=require("'"$RP"'/packages/mcp/dist/tools.js");const l=t.TOOLS||Object.values(t)[0];const r=l.find(x=>x.name==="run");process.stdout.write(/exact combined/.test(r.description)?"no":"yes")' 2>/dev/null)"
+    "$(node -e 'const t=require("'"$RP"'/packages/mcp/dist/tools.js");const l=t.TOOL_DEFINITIONS;const r=l.find(x=>x.name==="run");process.stdout.write(/exact combined/.test(r.description)?"no":"yes")' 2>/dev/null)"
 chk "run emits a handle on SUCCESS, not only on timeout" "yes" \
     "$($ATH_BIN run "$C" --json -- 'echo handlecheck' 2>/dev/null | node -e 'let b="";process.stdin.on("data",d=>b+=d).on("end",()=>{try{process.stdout.write(JSON.parse(b).handle?"yes":"no")}catch(e){process.stdout.write("no")}})')"
 # Both cap implementations must give the SAME advice for the same situation.
@@ -2238,7 +2238,7 @@ chk "and a short one is left alone"          "yes" "$(printf '%s' "$TRUNC" | gre
 #
 # The doc said "--timeout is a DEFAULT of 300s, not a ceiling — 3600 blocks for
 # as long as you ask". True of the CLI. MCP `wait` clamps to 300 and
-# `await_human` to 120, because a synchronous call that blocks for an hour looks
+# `await_human` to 1800, because a synchronous call that blocks for an hour looks
 # like a hang. I wrote that sentence four rounds ago to answer a reviewer who
 # had hand-rolled a retry loop — verified it on the CLI and asserted it without
 # naming a surface, in a document that is otherwise careful about exactly this.

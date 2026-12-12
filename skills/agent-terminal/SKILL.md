@@ -50,14 +50,10 @@ else — you say so, and they type it into the same terminal you are using.
    transcript **and** that session's request records — the two places a
    command's text is stored verbatim — but not everything the hub wrote; see
    "What this leaves on disk".
-4. **`needs_input` is a handoff, not an error.** Report it and stop. Do not
-   retry, do not try `sudo -S`, do not work around it.
-   When you come back, note that **an exit code cannot tell you a human
-   answered.** Only exit 0 says the command did what it was asked; any other
-   code is ambiguous between a wrong password, an interrupt (sudo traps SIGINT
-   and exits 1, so it never looks like 130), and the command simply failing.
-   The hub reports the code and refuses to interpret it — do the same, and
-   confirm elevation with `sudo -n true` before relying on it.
+4. **`needs_input` or `needs_human`: tell the user, then watch.** Never
+   retry or answer. Unless a host watch is confirmed, immediately call
+   `await_human` once with the exact `handoff` session and handle. No handle?
+   Report that and check manually on return. Never guess a handle.
 5. **Do not kill sessions you did not create**, unless asked.
 
 ## Which surface to use
@@ -72,6 +68,12 @@ BOTH — they were added to MCP after agents told to leave nothing behind could
 not, because the commands that clear and enumerate the artifacts were CLI-only.
 The CLI's `doctor --artifacts` is still the richer of the two: it adds sizes and
 the paragraph about what a remote host receives.
+
+For MCP `run` and `start`, use `text` for the literal shell command so it
+shows in chat (`command` is the old alias; never pass both). Omit `title`
+unless a brief helps with a long command; keep privileged or destructive
+commands literal. Other calls: use a short `title` naming session and action,
+exact session name for kill/purge/unpin or filtered requests. No secrets.
 
 The examples below are written in CLI syntax because it is the more compact
 form to read. **Both surfaces use the same field names** — `exit_code`,
@@ -252,11 +254,8 @@ calling again is the right response.
 `ath wait bulk --handle <h> --timeout 3600` blocks for as long as you ask.
 Use the loop only when you want to do something between checks.
 
-**That is the CLI. On MCP, `wait` clamps `timeout_seconds` to 300 and
-`await_human` to 120** — an MCP call is synchronous, so an unbounded block would
-look like a hang to whatever is driving it. On that surface a long job really
-does need repeated calls, or the background-`ath await` route above if you have
-an ordinary shell alongside.
+**That is the CLI. On MCP, `wait` clamps to 300 seconds and `await_human`
+to 1800 (default 300).** Clients can cut calls shorter.
 
 **A resize is reported to `poll` too, not just `run`.** A human attaching sets
 the pane size — usually to answer the prompt your job raised — and width-aware
@@ -419,43 +418,20 @@ could not verify this", and move on. **That is the failure this tool exists to
 prevent.** A credential wall is never a reason to abandon a task — it is a
 reason to hand it to the person who can pass it.
 
-Your job when it fires:
-
-0. **Arm a watch, so the answer reaches you.** The request signal is PULL-only:
-   `ath requests` will say `ANSWERED — exit 0` the moment they finish, but
-   nothing shows it to you unless you look. Relying on yourself to look is how
-   an agent ends up repeating "still waiting for you" at someone who answered
-   an hour ago. If your harness has a background-watch facility, start one:
-
-   ```bash
-   ath await <session>          # blocks until the outcome exists, then prints it
-   ```
-
-   `ath await` exits when the command finishes, is interrupted, or the session
-   dies — reporting which. Run it as a background job and your harness notifies
-   you; nothing to poll inside your own turn.
-
-   The MCP `await_human` tool is the same idea but **bounded**, because an MCP
-   call is synchronous: it waits a short while and, without a confirmed outcome,
-   returns `outcome: "still_waiting"`, `wake_delivery: "none"`. No wake subscription
-   survives the call. This is NOT proof that the command is still running or that
-   somebody still owes a password. Say what you need and stop, rather than calling
-   it again in a model loop. To check later whether an answer landed, `poll` the command's handle:
-   its exit code is the answer. `requests` listing nothing means none was ever
-   filed, not that one was answered.
-
-   **If you have nothing to interleave, end your turn — that is the answer.**
-   Report which session needs input. With an ordinary shell tool you are not
-   limited to the bounded form: run `ath await <session> --handle H` as a
-   background job and let your harness notify you. Without such a task or a
-   supporting host, do not promise automatic resumption.
-
-   Integrations check `ath completion-protocol --json` for v1 first (an older CLI
-   ignores the new flags and prints raw output), then run
-   `ath await <session> --handle H --json --metadata-only --timeout-seconds 1800`
-   in the background. It emits one status-only JSON record. The host owns routing,
-   deduplication and re-arming after timeout; see README for outcomes and expiry.
-   Ordinary clients get no automatic wake.
+1. **Relay it.** Example: “`vpn` needs your sudo password. Use `ath attach vpn`
+   and type it there, never in chat.” No retry, duplicate request or `sudo -S`.
+2. **Watch that exact handle.** The optional Claude Code handoff hook watches
+   reported MCP handoffs for 30 minutes even if you forget. Unless a watch is
+   confirmed, call `await_human` once with `handoff.session` and `handoff.handle`.
+   `still_waiting` with `wake_delivery: "none"` means the call expired, not
+   that a password is owed. A separate host watch can still notify you.
+   Without MCP, you are not limited to blocking: run `ath await <session> --handle H`
+   as a background job and let your harness notify you.
+3. **If you have nothing to interleave, end your turn — that is the answer.**
+   Never promise a wake without a watcher. On return or wake, check the exact
+   handle with `poll` before continuing; ignore already handled outcomes.
+   Integrations: probe `ath completion-protocol --json` before metadata mode
+   (old CLIs can print raw output). See README for the v1 contract.
 
    On legacy text-mode `ath await`, read the exit code, not just the text. `0` or
    the command's own code reports the command ended, NOT proof a human entered a
@@ -468,19 +444,6 @@ Your job when it fires:
    Do NOT poll `ath requests` in a model loop. It is pull-only; resolved records
    are retained for an hour. Neither an empty listing nor `resolvedAt` proves
    credential entry. Observe the command's handle, not the request's disappearance.
-
-1. **Relay it.** Say plainly which session is waiting and for what:
-   *"`vpn` is waiting for your sudo password — `ath attach vpn`, type it, then
-   tell me to continue."*
-2. **Stop.** Do not poll in a loop, do not try `sudo -S`, do not route around it.
-3. When they say go, `ath read vpn` to see the outcome and carry on.
-
-`mcp__agent_terminal__request_human` additionally raises a notification in the user's
-editor with a button that attaches them to the session. Use it when available;
-the request is already filed either way.
-
-The human is on the same PTY. What they type answers your blocked command
-directly; nothing needs re-running.
 
 ## Reading results
 
